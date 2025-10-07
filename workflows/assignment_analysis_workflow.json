@@ -1,0 +1,344 @@
+{
+  "name": "Academic Assignment Analysis Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "path": "webhook/assignment",
+        "responseMode": "responseNode"
+      },
+      "id": "a1b2c3d4-1234-5678-90ab-webhooktrigger",
+      "name": "Assignment Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "file-check",
+              "leftValue": "={{ $json.file_path }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "b2c3d4e5-2345-6789-01bc-ifnode",
+      "name": "Has File Path?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Extract text based on file type\nconst path = require('path');\nconst fs = require('fs');\n\nasync function extractText(filePath) {\n    const fileExtension = path.extname(filePath).toLowerCase();\n    \n    try {\n        if (fileExtension === '.pdf') {\n            // PDF extraction - using pdf-parse\n            const pdf = require('pdf-parse');\n            const dataBuffer = fs.readFileSync(filePath);\n            const data = await pdf(dataBuffer);\n            return data.text;\n        } else if (fileExtension === '.docx') {\n            // DOCX extraction\n            const PizZip = require('pizzip');\n            const Docxtemplater = require('docxtemplater');\n            const content = fs.readFileSync(filePath, 'binary');\n            const zip = new PizZip(content);\n            const doc = new Docxtemplater(zip, {\n                paragraphLoop: true,\n                linebreaks: true,\n            });\n            const text = doc.getFullText();\n            return text;\n        } else if (fileExtension === '.txt') {\n            // TXT file\n            return fs.readFileSync(filePath, 'utf8');\n        } else {\n            return `Unsupported file format: ${fileExtension}`;\n        }\n    } catch (error) {\n        return `Error extracting text: ${error.message}`;\n    }\n}\n\n// Process the webhook data\nconst items = $input.all();\nconst result = [];\n\nfor (let item of items) {\n    const webhookData = item.json;\n    \n    let extractedText = webhookData.extracted_text;\n    \n    // If file path is provided and no extracted text, extract from file\n    if (webhookData.file_path && !extractedText) {\n        extractedText = await extractText(webhookData.file_path);\n    }\n    \n    // Basic text analysis\n    const wordCount = extractedText ? extractedText.split(/\\s+/).length : 0;\n    const sentences = extractedText ? extractedText.split(/[.!?]+/) : [];\n    const topic = sentences.length > 0 ? sentences[0].substring(0, 100) : 'Unknown Topic';\n    \n    result.push({\n        job_id: webhookData.job_id,\n        filename: webhookData.filename,\n        student_email: webhookData.student_email,\n        file_path: webhookData.file_path,\n        assignment_id: webhookData.assignment_id,\n        extracted_text: extractedText,\n        word_count: wordCount,\n        estimated_topic: topic,\n        timestamp: webhookData.timestamp,\n        text_extraction_success: !!extractedText && !extractedText.startsWith('Error')\n    });\n}\n\nreturn result;"
+      },
+      "id": "c3d4e5f6-3456-7890-12cd-text-extraction",
+      "name": "Text Extraction",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ 'http://backend:8000/sources?query=' + $json.estimated_topic + '&top_k=5' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth"
+      },
+      "id": "d4e5f6g7-4567-8901-23de-rag-search",
+      "name": "RAG Source Search",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "oAuth2Api",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "model",
+              "value": "gpt-3.5-turbo"
+            },
+            {
+              "name": "messages",
+              "value": "=[\n  {\n    \"role\": \"system\",\n    \"content\": \"You are an academic research assistant. Analyze student assignments and provide helpful feedback, source suggestions, and plagiarism assessment.\"\n  },\n  {\n    \"role\": \"user\",\n    \"content\": \"Analyze the following assignment:\\n\\n**Topic:** {{ $json.estimated_topic }}\\n\\n**Content:** {{ $json.extracted_text.substring(0, 3000) }}\\n\\n**Available Sources:** {{ $('RAG Source Search').all()[0].json.sources }}\\n\\nPlease provide:\\n1. Research questions identified\\n2. Academic level assessment (Undergraduate/Graduate/PhD)\\n3. Key themes and concepts\\n4. Research suggestions\\n5. Citation format recommendations (APA/MLA/Chicago)\\n6. Plagiarism risk assessment (low/medium/high)\\n\\nFormat your response as JSON.\"\n  }\n]"
+            },
+            {
+              "name": "temperature",
+              "value": "0.3"
+            },
+            {
+              "name": "max_tokens",
+              "value": "2000"
+            },
+            {
+              "name": "response_format",
+              "value": "={ \\\"type\\\": \\\"json_object\\\" }"
+            }
+          ]
+        }
+      },
+      "id": "e5f6g7h8-5678-9012-34ef-ai-analysis",
+      "name": "AI Analysis (OpenAI)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Plagiarism detection logic\nfunction detectPlagiarism(text, sources) {\n    const plagiarismResults = {\n        overall_score: 0,\n        flagged_sections: [],\n        total_matches: 0\n    };\n    \n    if (!text || !sources) {\n        return plagiarismResults;\n    }\n    \n    const sentences = text.split(/[.!?]+/).filter(s => s.trim().length > 10);\n    let totalSimilarity = 0;\n    let matchesFound = 0;\n    \n    sources.forEach((source, sourceIndex) => {\n        const sourceText = (source.abstract || '').toLowerCase();\n        \n        sentences.forEach((sentence, sentenceIndex) => {\n            const cleanSentence = sentence.trim().toLowerCase();\n            if (cleanSentence.length < 20) return;\n            \n            // Simple similarity check (in production, use proper algorithms)\n            const similarity = calculateSimilarity(cleanSentence, sourceText);\n            \n            if (similarity > 0.7) {\n                plagiarismResults.flagged_sections.push({\n                    text: sentence.trim(),\n                    similarity: Math.round(similarity * 100),\n                    source_title: source.title,\n                    source_id: source.id,\n                    reason: \"High similarity with academic source\"\n                });\n                totalSimilarity += similarity;\n                matchesFound++;\n            }\n        });\n    });\n    \n    plagiarismResults.overall_score = matchesFound > 0 ? \n        Math.min(100, Math.round((totalSimilarity / matchesFound) * 100)) : 0;\n    plagiarismResults.total_matches = matchesFound;\n    \n    return plagiarismResults;\n}\n\nfunction calculateSimilarity(str1, str2) {\n    const words1 = new Set(str1.split(/\\s+/));\n    const words2 = new Set(str2.split(/\\s+/));\n    \n    const intersection = new Set([...words1].filter(x => words2.has(x)));\n    const union = new Set([...words1, ...words2]);\n    \n    return union.size > 0 ? intersection.size / union.size : 0;\n}\n\n// Process analysis results\nconst items = $input.all();\nconst result = [];\n\nfor (let item of items) {\n    const textData = $('Text Extraction').all()[0].json;\n    const ragResults = $('RAG Source Search').all()[0].json;\n    const aiAnalysis = JSON.parse($('AI Analysis (OpenAI)').all()[0].json.choices[0].message.content);\n    \n    // Run plagiarism detection\n    const plagiarismResults = detectPlagiarism(\n        textData.extracted_text, \n        ragResults.sources || []\n    );\n    \n    // Prepare suggested sources with relevance scores\n    const suggestedSources = (ragResults.sources || []).slice(0, 5).map(source => ({\n        id: source.id,\n        title: source.title,\n        authors: source.authors,\n        publication_year: source.publication_year,\n        source_type: source.source_type,\n        relevance: source.relevance_score || 0.8,\n        citation: generateCitation(source)\n    }));\n    \n    // Calculate confidence score\n    const confidenceScore = calculateConfidence(\n        textData.word_count,\n        plagiarismResults.overall_score,\n        suggestedSources.length\n    );\n    \n    result.push({\n        assignment_id: textData.assignment_id,\n        analysis_data: {\n            suggested_sources: suggestedSources,\n            plagiarism_score: plagiarismResults.overall_score,\n            flagged_sections: plagiarismResults.flagged_sections,\n            research_suggestions: aiAnalysis.research_suggestions || \"Focus on primary sources and recent publications.\",\n            citation_recommendations: aiAnalysis.citation_recommendations || \"Use APA format for academic papers.\",\n            confidence_score: confidenceScore,\n            academic_level: aiAnalysis.academic_level || \"Undergraduate\",\n            key_themes: aiAnalysis.key_themes || [],\n            research_questions: aiAnalysis.research_questions || []\n        },\n        metadata: {\n            job_id: textData.job_id,\n            student_email: textData.student_email,\n            filename: textData.filename,\n            processing_time: new Date().toISOString(),\n            word_count: textData.word_count,\n            topic: textData.estimated_topic\n        }\n    });\n}\n\nfunction generateCitation(source) {\n    const authors = source.authors.split(';')[0]; // Take first author\n    const year = source.publication_year;\n    const title = source.title;\n    return `${authors} (${year}). ${title}.`;\n}\n\nfunction calculateConfidence(wordCount, plagiarismScore, sourcesCount) {\n    let score = 0.7; // Base confidence\n    \n    if (wordCount > 500) score += 0.2;\n    if (wordCount > 1000) score += 0.1;\n    \n    if (plagiarismScore < 10) score += 0.1;\n    if (sourcesCount >= 3) score += 0.1;\n    \n    return Math.min(1.0, score);\n}\n\nreturn result;"
+      },
+      "id": "f6g7h8i9-6789-0123-45fg-analysis-processing",
+      "name": "Analysis Processing",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'http://backend:8000/internal/store-analysis' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "assignment_id",
+              "value": "={{ $json.assignment_id }}"
+            },
+            {
+              "name": "analysis_data",
+              "value": "={{ $json.analysis_data }}"
+            }
+          ]
+        }
+      },
+      "id": "g7h8i9j0-7890-1234-56gh-store-results",
+      "name": "Store Results in DB",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 300]
+    },
+    {
+      "parameters": {
+        "channel": "#academic-assignments",
+        "text": "={{ '📚 New Assignment Analyzed\\n' +\n'Student: ' + $json.metadata.student_email + '\\n' +\n'Assignment: ' + $json.metadata.filename + '\\n' +\n'Topic: ' + $json.metadata.topic + '\\n' +\n'Plagiarism Score: ' + $json.analysis_data.plagiarism_score + '%\\n' +\n'Confidence: ' + Math.round($json.analysis_data.confidence_score * 100) + '%\\n' +\n'Word Count: ' + $json.metadata.word_count + '\\n' +\n'View analysis: http://localhost:8000/analysis/' + $json.assignment_id }}",
+        "otherOptions": {}
+      },
+      "id": "h8i9j0k1-8901-2345-67hi-slack-notify",
+      "name": "Slack Notification",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [1780, 200]
+    },
+    {
+      "parameters": {
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "status",
+              "value": "completed"
+            },
+            {
+              "name": "message",
+              "value": "Assignment analysis completed successfully"
+            },
+            {
+              "name": "analysis_id",
+              "value": "={{ $json.assignment_id }}"
+            },
+            {
+              "name": "processing_time",
+              "value": "={{ $json.metadata.processing_time }}"
+            }
+          ]
+        }
+      },
+      "id": "i9j0k1l2-9012-3456-78ij-webhook-response",
+      "name": "Webhook Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1780, 400]
+    },
+    {
+      "parameters": {
+        "mode": "internal"
+      },
+      "id": "j0k1l2m3-0123-4567-89jk-error-handler",
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [1560, 500]
+    },
+    {
+      "parameters": {
+        "functionCode": "// Handle cases where file path is not provided\nconst items = $input.all();\nconst result = [];\n\nfor (let item of items) {\n    const webhookData = item.json;\n    \n    result.push({\n        job_id: webhookData.job_id,\n        filename: webhookData.filename,\n        student_email: webhookData.student_email,\n        assignment_id: webhookData.assignment_id,\n        extracted_text: webhookData.extracted_text || \"No text content provided\",\n        word_count: webhookData.extracted_text ? webhookData.extracted_text.split(/\\s+/).length : 0,\n        estimated_topic: \"Manual review required\",\n        timestamp: webhookData.timestamp,\n        text_extraction_success: false,\n        error: \"File path not provided for text extraction\"\n    });\n}\n\nreturn result;"
+      },
+      "id": "k1l2m3n4-1234-5678-90kl-no-file-path",
+      "name": "No File Path Handler",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [680, 500]
+    }
+  ],
+  "connections": {
+    "Assignment Webhook": {
+      "main": [
+        [
+          {
+            "node": "Has File Path?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has File Path?": {
+      "main": [
+        [
+          {
+            "node": "Text Extraction",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No File Path Handler",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Text Extraction": {
+      "main": [
+        [
+          {
+            "node": "RAG Source Search",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Analysis (OpenAI)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "RAG Source Search": {
+      "main": [
+        [
+          {
+            "node": "Analysis Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Analysis (OpenAI)": {
+      "main": [
+        [
+          {
+            "node": "Analysis Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analysis Processing": {
+      "main": [
+        [
+          {
+            "node": "Store Results in DB",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Results in DB": {
+      "main": [
+        [
+          {
+            "node": "Slack Notification",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Webhook Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "No File Path Handler": {
+      "main": [
+        [
+          {
+            "node": "Analysis Processing",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Handler": {
+      "main": []
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [],
+  "triggerCount": 0,
+  "updatedAt": "2024-01-15T10:00:00.000Z",
+  "versionId": "1"
+}

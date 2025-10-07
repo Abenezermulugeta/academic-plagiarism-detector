@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg16
+    environment:
+      POSTGRES_DB: academic_helper
+      POSTGRES_USER: student
+      POSTGRES_PASSWORD: secure_password123
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+  backend:
+    build: ./backend
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://student:secure_password123@postgres:5432/academic_helper
+      JWT_SECRET_KEY: your_super_secret_jwt_key_here
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+      N8N_WEBHOOK_URL: http://n8n:5678/webhook/assignment
+    depends_on:
+      - postgres
+    volumes:
+      - ./backend:/app
+
+  n8n:
+    image: n8nio/n8n
+    ports:
+      - "5678:5678"
+    environment:
+      N8N_DEFAULT_BINARY_DATA_MODE: filesystem
+    depends_on:
+      - postgres
+    volumes:
+      - n8n_data:/home/node/.n8n
+
+volumes:
+  postgres_data:
+  n8n_data:
